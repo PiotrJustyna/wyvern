@@ -1,4 +1,4 @@
-.PHONY: help build test lint format format-check clean run repl all
+.PHONY: help build test lint format format-check clean run dogma repl all
 
 help:
 	@echo "Available targets:"
@@ -10,6 +10,7 @@ help:
 	@echo "  make clean          - Clean build artifacts"
 	@echo "  make run            - Run the application"
 	@echo "  make demo           - Run the application in demo mode"
+	@echo "  make dogma          - Run the chain/diagram experiment"
 	@echo "  make repl           - Start GHCi REPL"
 	@echo "  make all            - Build and test"
 
@@ -55,6 +56,9 @@ demo: lint format
 	cabal run wyvern-diagrams -- \
 	    -i "./diagrams/general/simple-diagram-5.txt" \
 	    -o "./diagrams/general/simple-diagram-5.svg"
+
+dogma: lint format
+	cabal run wyvern-dogma
 
 repl:
 	cabal repl wyvern-diagrams --repl-options="-fbreak-on-error -fbreak-on-exception"
