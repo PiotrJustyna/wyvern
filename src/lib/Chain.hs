@@ -244,13 +244,14 @@ glyphs d GammaOpen = replicate d "│" <> ["┌"]
 glyphs d Close = replicate (d - 1) "│" <> ["└"]
 glyphs d GammaClose = replicate (d - 1) "│" <> ["└"]
 
--- | Render the traversal as a titled table: a header line with the total
+-- | Render the traversal as a titled table: a boxed header with the total
 -- size, then the column table.
 renderTable :: String -> Size -> [Positioned] -> String
-renderTable title total ps = intercalate "\n" (titleLine : header : separator : rows)
+renderTable title total ps = intercalate "\n" (boxedHeader <> (header : separator : rows))
   where
     st = map pStep ps
     titleLine = title <> " " <> showSize total
+    boxedHeader = box (length separator) titleLine
     cells = connections st
     names = map traversalName st
     ids = map stepId st
@@ -270,6 +271,22 @@ renderTable title total ps = intercalate "\n" (titleLine : header : separator : 
     rows = zipWith7 row indices cells names ids origins sizes contents
     row i c n vid o sz txt = padLeft idxCol (show i) <> sep <> padRight connCol c <> sep <> padRight nameCol n <> sep <> padRight idCol vid <> sep <> padRight originCol o <> sep <> padRight sizeCol sz <> sep <> txt
     sep = " │ "
+
+-- | Draw a boxed header of the given total width.
+box :: Int -> String -> [String]
+box w s =
+  [ "┌" <> replicate (w - 2) '─' <> "┐",
+    "│ " <> center (w - 4) s <> " │",
+    "└" <> replicate (w - 2) '─' <> "┘"
+  ]
+
+-- | Center a string in a field of the given width.
+center :: Int -> String -> String
+center w s =
+  let gap = w - length s
+      l = gap `div` 2
+      r = gap - l
+   in replicate l ' ' <> s <> replicate r ' '
 
 padLeft :: Int -> String -> String
 padLeft n s = replicate (n - length s) ' ' <> s
