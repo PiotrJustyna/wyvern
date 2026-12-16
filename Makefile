@@ -1,4 +1,6 @@
-.PHONY: help build test lint format format-check clean run dogma repl all
+SHELL := /bin/bash
+
+.PHONY: help build test lint format format-check clean run dogma time repl all
 
 help:
 	@echo "Available targets:"
@@ -11,6 +13,7 @@ help:
 	@echo "  make run            - Run the application"
 	@echo "  make demo           - Run the application in demo mode"
 	@echo "  make dogma          - Run the chain/diagram experiment"
+	@echo "  make time           - Run the dogma experiment and report elapsed time"
 	@echo "  make repl           - Start GHCi REPL"
 	@echo "  make all            - Build and test"
 
@@ -60,6 +63,11 @@ demo: lint format
 dogma: lint format
 	cabal run wyvern-dogma -- \
 	    -i "./diagrams/general/dogma-1.txt"
+
+time: build
+	@bin=$$(cabal list-bin wyvern-dogma); \
+	TIMEFORMAT='elapsed: %6R s'; \
+	time $$bin -i "./diagrams/general/dogma-1.txt"
 
 repl:
 	cabal repl wyvern-diagrams --repl-options="-fbreak-on-error -fbreak-on-exception"
