@@ -139,13 +139,15 @@ layoutValues (x, y) gammas (v : vs) =
                in (ps ++ ps', above sz sz', gammas'', rest)
 
 -- | Lay out a gamma connection: it opens at the given origin and wraps the
--- following values (laid out offset by one unit) until the matching gamma end
--- closes it. Remaining values continue after the gamma, at the outer level.
+-- following values until the matching gamma end closes it. Its content is laid
+-- out directly beneath the opening (one unit down for the top padding); the
+-- connection's own size pads the content by one unit on the right and one unit
+-- on top.
 layoutGamma :: Origin -> Id -> [Id] -> [Value] -> ([Positioned], Size, [Id], [Value])
 layoutGamma (x, y) i gammas vs =
   (openG : innerPs ++ outerPs, above gammaSize outerSize, gammasFinal, restFinal)
   where
-    (innerPs, innerSize, gammasAfter, rest) = layoutValues (x + 1, y + 1) (i : gammas) vs
+    (innerPs, innerSize, gammasAfter, rest) = layoutValues (x, y + 1) (i : gammas) vs
     gammaSize = addSize (1, 1) innerSize
     openG = Positioned (Step GammaOpen "GammaStart" (show i) "") (Just ((x, y), gammaSize))
     (outerPs, outerSize, gammasFinal, restFinal) = layoutValues (x, y + snd gammaSize) gammasAfter rest
