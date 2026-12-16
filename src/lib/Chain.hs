@@ -38,16 +38,23 @@ data NoChain = NoChain (NonEmpty Value) (Maybe Id)
 newtype Diagram = Diagram Chain
   deriving (Eq)
 
--- | Show a diagram as a table: step index, connection lines, traversal name,
--- id, origin, size, and content.
+-- | Show a diagram as a titled table: a header with the diagram's total size,
+-- then step index, connection lines, traversal name, id, origin, size, and
+-- content.
 instance Show Diagram where
-  show = renderTable . layoutDiagram
+  show d = renderTable "Diagram" sz ps
+    where
+      (ps, sz) = layoutDiagram d
 
 instance Show Chain where
-  show = renderTable . layoutChainSteps
+  show c = renderTable "Chain" sz ps
+    where
+      (ps, sz) = layoutChainSteps c
 
 instance Show Value where
-  show = renderTable . layoutValueSteps
+  show v = renderTable "Value" sz ps
+    where
+      (ps, sz) = layoutValueSteps v
 
 -- | The kind of a traversal step: an atomic value, the opening/closing of a
 -- question span, or the opening/closing of a gamma connection.
@@ -97,23 +104,23 @@ showSize (w, h) = show w <> "x" <> show h
 showOrigin :: Origin -> String
 showOrigin (x, y) = "(" <> show x <> "," <> show y <> ")"
 
--- | Lay out a diagram into positioned steps.
-layoutDiagram :: Diagram -> [Positioned]
-layoutDiagram (Diagram c) = ps
+-- | Lay out a diagram into positioned steps and its total size.
+layoutDiagram :: Diagram -> ([Positioned], Size)
+layoutDiagram (Diagram c) = (ps, sz)
   where
-    (ps, _, _) = layoutChain (0, 0) [] c
+    (ps, sz, _) = layoutChain (0, 0) [] c
 
--- | Lay out a chain into positioned steps (used by 'Show').
-layoutChainSteps :: Chain -> [Positioned]
-layoutChainSteps c = ps
+-- | Lay out a chain into positioned steps and its size (used by 'Show').
+layoutChainSteps :: Chain -> ([Positioned], Size)
+layoutChainSteps c = (ps, sz)
   where
-    (ps, _, _) = layoutChain (0, 0) [] c
+    (ps, sz, _) = layoutChain (0, 0) [] c
 
--- | Lay out a single value into positioned steps (used by 'Show').
-layoutValueSteps :: Value -> [Positioned]
-layoutValueSteps v = ps
+-- | Lay out a single value into positioned steps and its size (used by 'Show').
+layoutValueSteps :: Value -> ([Positioned], Size)
+layoutValueSteps v = (ps, sz)
   where
-    (ps, _, _) = layoutValue (0, 0) [] v
+    (ps, sz, _) = layoutValue (0, 0) [] v
 
 -- | Lay out a chain vertically, returning positioned steps and its size.
 layoutChain :: Origin -> [Id] -> Chain -> ([Positioned], Size, [Id])
@@ -237,11 +244,13 @@ glyphs d GammaOpen = replicate d "│" <> ["┌"]
 glyphs d Close = replicate (d - 1) "│" <> ["└"]
 glyphs d GammaClose = replicate (d - 1) "│" <> ["└"]
 
--- | Render the traversal as a table.
-renderTable :: [Positioned] -> String
-renderTable ps = intercalate "\n" (header : separator : rows)
+-- | Render the traversal as a titled table: a header line with the total
+-- size, then the column table.
+renderTable :: String -> Size -> [Positioned] -> String
+renderTable title total ps = intercalate "\n" (titleLine : header : separator : rows)
   where
     st = map pStep ps
+    titleLine = title <> " " <> showSize total
     cells = connections st
     names = map traversalName st
     ids = map stepId st
