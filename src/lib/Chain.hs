@@ -98,9 +98,17 @@ beside (w1, h1) (w2, h2) = (w1 + w2, max h1 h2)
 above :: Size -> Size -> Size
 above (w1, h1) (w2, h2) = (max w1 w2, h1 + h2)
 
--- | Grow a value's height to fit its incoming gamma connections.
+-- | The size added to a value per incoming gamma connection. Programmable:
+-- change this value (or later thread it as a parameter) to adjust the shift.
+gammaShift :: Size
+gammaShift = (1, 1)
+
+-- | Add room for a value's incoming gamma connections.
 grow :: Size -> IntMap.IntMap Int -> Id -> Size
-grow (w, h) incoming i = (w, max h (IntMap.findWithDefault 0 i incoming))
+grow (w, h) incoming i =
+  let n = IntMap.findWithDefault 0 i incoming
+      (sw, sh) = gammaShift
+   in (w + n * sw, h + n * sh)
 
 -- | Render a size as @width x height@.
 showSize :: Size -> String
