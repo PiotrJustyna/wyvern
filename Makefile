@@ -58,7 +58,8 @@ demo: lint format
 	    -o "./diagrams/general/simple-diagram-5.svg"
 
 dogma: lint format
-	cabal run wyvern-dogma
+	cabal run wyvern-dogma -- \
+	    -i "./diagrams/general/dogma-1.txt"
 
 repl:
 	cabal repl wyvern-diagrams --repl-options="-fbreak-on-error -fbreak-on-exception"
