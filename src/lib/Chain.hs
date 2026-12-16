@@ -9,6 +9,8 @@ module Chain
   )
 where
 
+import qualified Data.IntMap.Strict as IntMap
+import qualified Data.IntSet as IntSet
 import Data.List (intercalate, zipWith7)
 import Data.List.NonEmpty (NonEmpty (..), toList)
 
@@ -19,19 +21,18 @@ type Id = Int
 newtype Chain = Chain (NonEmpty Value)
   deriving (Eq)
 
--- | A value in a diagram: a terminator ('Start'/'End'), an 'Action', a
--- 'Question' with YES/NO branches, or a 'GammaStart' marker.
+-- | A value in a diagram: a terminator ('Start'/'End'), an 'Action', or a
+-- 'Question' with YES/NO branches.
 data Value
   = Action Id String
   | Start
   | End
   | Question Id String Chain NoChain
-  | GammaStart Id
   deriving (Eq)
 
--- | A question's "no" branch: a non-empty chain of values, optionally
--- terminated by a gamma end (the id in the 'Maybe'). Making the gamma end a
--- separate field rather than a value enforces that it is always last.
+-- | A question's "no" branch: a non-empty chain of values, optionally ending in
+-- a gamma back-edge. The 'Maybe Id' is the id of the block the branch loops
+-- back to.
 data NoChain = NoChain (NonEmpty Value) (Maybe Id)
   deriving (Eq)
 
@@ -50,16 +51,16 @@ instance Show Diagram where
 instance Show Chain where
   show c = renderTable "Chain" sz ps
     where
-      (ps, sz) = layoutChainSteps c
+      (ps, sz) = layoutChainTop c
 
 instance Show Value where
   show v = renderTable "Value" sz ps
     where
-      (ps, sz) = layoutValueSteps v
+      (ps, sz) = layoutValueTop v
 
 -- | The kind of a traversal step: an atomic value, the opening/closing of a
--- question span, or the opening/closing of a gamma connection.
-data StepKind = Leaf | Open | Close | GammaOpen | GammaClose
+-- question span, or a gamma back-edge marker.
+data StepKind = Leaf | Open | Close | Gamma
 
 -- | A step in the traversal: its kind, the value's constructor name (or the
 -- YES/NO branch label), its id (when present), and its content (when present).
@@ -79,7 +80,7 @@ type Size = (Int, Int)
 type Origin = (Int, Int)
 
 -- | A traversal step together with, for value steps, its origin and size.
--- Traversal markers (YES/NO and span brackets) carry nothing.
+-- Traversal markers (YES/NO and span brackets, gamma back-edges) carry nothing.
 data Positioned = Positioned
   { pStep :: Step,
     pValue :: Maybe (Origin, Size)
@@ -97,6 +98,10 @@ beside (w1, h1) (w2, h2) = (w1 + w2, max h1 h2)
 above :: Size -> Size -> Size
 above (w1, h1) (w2, h2) = (max w1 w2, h1 + h2)
 
+-- | Grow a value's height to fit its incoming gamma connections.
+grow :: Size -> IntMap.IntMap Int -> Id -> Size
+grow (w, h) incoming i = (w, max h (IntMap.findWithDefault 0 i incoming))
+
 -- | Render a size as @width x height@.
 showSize :: Size -> String
 showSize (w, h) = show w <> "x" <> show h
@@ -105,177 +110,105 @@ showSize (w, h) = show w <> "x" <> show h
 showOrigin :: Origin -> String
 showOrigin (x, y) = "(" <> show x <> "," <> show y <> ")"
 
+-- | Count how many gamma back-edges point at each id.
+incomingGammasChain :: Chain -> IntMap.IntMap Int
+incomingGammasChain (Chain (v :| vs)) = foldl countValue IntMap.empty (v : vs)
+
+incomingGammasValue :: Value -> IntMap.IntMap Int
+incomingGammasValue = countValue IntMap.empty
+
+countValue :: IntMap.IntMap Int -> Value -> IntMap.IntMap Int
+countValue m (Action _ _) = m
+countValue m Start = m
+countValue m End = m
+countValue m (Question _ _ (Chain (v :| vs)) (NoChain noVals mgamma)) =
+  let m1 = foldl countValue m (v : vs)
+      m2 = foldl countValue m1 (toList noVals)
+   in case mgamma of
+        Nothing -> m2
+        Just g -> IntMap.insertWith (+) g 1 m2
+
 -- | Lay out a diagram into positioned steps and its total size.
 layoutDiagram :: Diagram -> ([Positioned], Size)
-layoutDiagram (Diagram c) = (ps, sz)
-  where
-    (ps, sz, _) = layoutChain (0, 0) [] c
+layoutDiagram (Diagram c) = layoutChain (0, 0) (incomingGammasChain c) c
 
 -- | Lay out a chain into positioned steps and its size (used by 'Show').
-layoutChainSteps :: Chain -> ([Positioned], Size)
-layoutChainSteps c = (ps, sz)
-  where
-    (ps, sz, _) = layoutChain (0, 0) [] c
+layoutChainTop :: Chain -> ([Positioned], Size)
+layoutChainTop c = layoutChain (0, 0) (incomingGammasChain c) c
 
 -- | Lay out a single value into positioned steps and its size (used by 'Show').
-layoutValueSteps :: Value -> ([Positioned], Size)
-layoutValueSteps v = (ps, sz)
-  where
-    (ps, sz, _) = layoutValue (0, 0) [] v
+layoutValueTop :: Value -> ([Positioned], Size)
+layoutValueTop v = layoutValue (0, 0) (incomingGammasValue v) v
 
 -- | Lay out a chain vertically, returning positioned steps and its size.
-layoutChain :: Origin -> [Id] -> Chain -> ([Positioned], Size, [Id])
-layoutChain origin gammas (Chain (v :| vs)) = (ps, sz, gammas')
+layoutChain :: Origin -> IntMap.IntMap Int -> Chain -> ([Positioned], Size)
+layoutChain origin incoming (Chain (v :| vs)) = layoutValues origin incoming (v : vs)
+
+layoutValues :: Origin -> IntMap.IntMap Int -> [Value] -> ([Positioned], Size)
+layoutValues _ _ [] = ([], (0, 0))
+layoutValues (x, y) incoming (v : vs) =
+  let (ps, sz) = layoutValue (x, y) incoming v
+      (ps', sz') = layoutValues (x, y + snd sz) incoming vs
+   in (ps ++ ps', above sz sz')
+
+layoutValue :: Origin -> IntMap.IntMap Int -> Value -> ([Positioned], Size)
+layoutValue (x, y) incoming (Action i content) =
+  let sz = grow (1, 1) incoming i
+   in ([leaf (Step Leaf "Action" (Just i) content) (x, y) sz], sz)
+layoutValue (x, y) _ Start = ([leaf (Step Leaf "Start" Nothing "") (x, y) (1, 1)], (1, 1))
+layoutValue (x, y) _ End = ([leaf (Step Leaf "End" Nothing "") (x, y) (1, 1)], (1, 1))
+layoutValue (x, y) incoming (Question i content yes (NoChain noVals mgamma)) =
+  layoutQuestion (x, y) incoming i content yes noVals mgamma
+
+layoutQuestion :: Origin -> IntMap.IntMap Int -> Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size)
+layoutQuestion (x, y) incoming i content yes noVals mgamma =
+  (openQ : openYes : yesPs ++ [closeYes, openNo] ++ noPs ++ [closeNo, closeQ] ++ gammaEndPs, qSize)
   where
-    (ps, sz, gammas', _) = layoutValues origin gammas (v : vs)
-
--- | Lay out values vertically. Consumes values until the innermost open gamma
--- connection (if any) is closed, so a gamma wraps exactly the values between
--- its start and its end. Returns the positioned steps, the size of the consumed
--- values, the updated gamma stack, and any unconsumed values.
-layoutValues :: Origin -> [Id] -> [Value] -> ([Positioned], Size, [Id], [Value])
-layoutValues _ gammas [] = ([], (0, 0), gammas, [])
-layoutValues (x, y) gammas (v : vs) =
-  case v of
-    GammaStart i -> layoutGamma (x, y) i gammas vs
-    _ ->
-      let (ps, sz, gammas') = layoutValue (x, y) gammas v
-       in if gammaClosed gammas gammas'
-            then (ps, sz, gammas', vs)
-            else
-              let (ps', sz', gammas'', rest) = layoutValues (x, y + snd sz) gammas' vs
-               in (ps ++ ps', above sz sz', gammas'', rest)
-
--- | Lay out a gamma connection: it opens at the given origin and wraps the
--- following values until the matching gamma end closes it. Its content is laid
--- out directly beneath the opening (one unit down for the top padding); the
--- connection's own size pads the content by one unit on the right and one unit
--- on top.
-layoutGamma :: Origin -> Id -> [Id] -> [Value] -> ([Positioned], Size, [Id], [Value])
-layoutGamma (x, y) i gammas vs =
-  (openG : innerPs ++ outerPs, above gammaSize outerSize, gammasFinal, restFinal)
-  where
-    (innerPs, innerSize, gammasAfter, rest) = layoutValues (x, y + 1) (i : gammas) vs
-    gammaSize = addSize (1, 1) innerSize
-    openG = Positioned (Step GammaOpen "GammaStart" (Just i) "") (Just ((x, y), gammaSize))
-    (outerPs, outerSize, gammasFinal, restFinal) = layoutValues (x, y + snd gammaSize) gammasAfter rest
-
--- | Lay out a single value (a leaf or a question).
-layoutValue :: Origin -> [Id] -> Value -> ([Positioned], Size, [Id])
-layoutValue (x, y) gammas (Action i content) = ([leaf (Step Leaf "Action" (Just i) content) (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas Start = ([leaf (Step Leaf "Start" Nothing "") (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas End = ([leaf (Step Leaf "End" Nothing "") (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas (GammaStart i) = ([leaf (Step GammaOpen "GammaStart" (Just i) "") (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas (Question i content yes (NoChain noVals mgamma)) =
-  layoutQuestion (x, y) gammas i content yes noVals mgamma
-
--- | Lay out a question: its YES branch on the left, its NO branch on the
--- right, both beneath the question header. A gamma end (when present) closes
--- the innermost gamma connection after the question itself closes.
-layoutQuestion :: Origin -> [Id] -> Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size, [Id])
-layoutQuestion (x, y) gammas i content yes noVals mgamma =
-  ( openQ : openYes : yesPs ++ [closeYes, openNo] ++ noPs ++ [closeNo, closeQ] ++ gammaEndPs,
-    qSize,
-    gammasAfter
-  )
-  where
-    (yesPs, yesSize, gammas1) = layoutChain (x, y + 1) gammas yes
-    (noPs, noSize, gammas2, _) = layoutValues (x + fst yesSize, y + 1) gammas1 (toList noVals)
-    qSize = addSize (0, 1) (beside yesSize noSize)
+    (yesPs, yesSize) = layoutChain (x, y + 1) incoming yes
+    (noPs, noSize) = layoutValues (x + fst yesSize, y + 1) incoming (toList noVals)
+    structural = addSize (0, 1) (beside yesSize noSize)
+    qSize = grow structural incoming i
     openQ = Positioned (Step Open "Question" (Just i) content) (Just ((x, y), qSize))
     openYes = marker (Step Open "YES" Nothing "")
     closeYes = marker (Step Close "YES" Nothing "")
     openNo = marker (Step Open "NO" Nothing "")
     closeNo = marker (Step Close "NO" Nothing "")
     closeQ = marker (Step Close "Question" Nothing "")
-    (gammaEndPs, gammasAfter) = case mgamma of
-      Nothing -> ([], gammas2)
-      Just g -> ([marker (Step GammaClose "GammaEnd" (Just g) "")], popGamma g gammas2)
+    gammaEndPs = case mgamma of
+      Nothing -> []
+      Just g -> [marker (Step Gamma "Gamma" (Just g) "")]
 
--- | A positioned value step (an atomic value with its 1x1 size).
-leaf :: Step -> Origin -> Positioned
-leaf s (x, y) = Positioned s (Just ((x, y), (1, 1)))
+-- | A positioned value step (an atomic value with its size).
+leaf :: Step -> Origin -> Size -> Positioned
+leaf s (x, y) sz = Positioned s (Just ((x, y), sz))
 
 -- | A positioned traversal marker (no origin or size).
 marker :: Step -> Positioned
 marker s = Positioned s Nothing
 
--- | Did processing a value close the innermost open gamma connection?
-gammaClosed :: [Id] -> [Id] -> Bool
-gammaClosed gammas gammas' = length gammas' < length gammas
-
--- | Pop the innermost open gamma connection. The happy path is assumed: the
--- id always matches the top of the stack.
-popGamma :: Id -> [Id] -> [Id]
-popGamma _ (_ : rest) = rest
-popGamma _ [] = []
-
 -- Validation -------------------------------------------------------------------
 
--- | An open connection on the traversal stack.
-data Frame
-  = FrameQuestion
-  | FrameYes
-  | FrameNo
-  | FrameGamma Id
-  deriving (Eq, Show)
-
--- | Describe a frame for error messages.
-describeFrame :: Frame -> String
-describeFrame FrameQuestion = "Question"
-describeFrame FrameYes = "YES"
-describeFrame FrameNo = "NO"
-describeFrame (FrameGamma i) = "Gamma " <> show i
-
--- | The frame an 'Open' or 'Close' step names.
-frameFor :: Step -> Frame
-frameFor s = case stepName s of
-  "YES" -> FrameYes
-  "NO" -> FrameNo
-  _ -> FrameQuestion
-
--- | Pop the top of the stack, requiring it to match the expected frame.
-popMatching :: [Frame] -> Frame -> Either String [Frame]
-popMatching (top : rest) expected
-  | top == expected = Right rest
-  | otherwise = Left ("cannot close " <> describeFrame expected <> "; " <> describeFrame top <> " is still open")
-popMatching [] expected = Left ("cannot close " <> describeFrame expected <> "; nothing is open")
-
--- | Validate a diagram's traversal, returning the first error found.
+-- | Validate a diagram: every gamma back-edge must reference a block that was
+-- seen earlier in the traversal.
 validate :: Diagram -> Either String ()
 validate = validateSteps . map pStep . fst . layoutDiagram
 
--- | Validate a flat traversal: every close must match the innermost open
--- connection, and every connection must be closed by the end. Linear time.
 validateSteps :: [Step] -> Either String ()
-validateSteps = go [] 1
+validateSteps = go IntSet.empty
   where
-    go stack _ [] =
-      case stack of
-        [] -> Right ()
-        f : _ -> Left ("unclosed connection: " <> describeFrame f)
-    go stack n (s : rest) =
+    go _ [] = Right ()
+    go seen (s : rest) =
       case stepKind s of
-        Leaf -> go stack (n + 1) rest
-        Open -> go (frameFor s : stack) (n + 1) rest
-        GammaOpen -> pushGamma stack n s rest
-        Close -> expect stack n (frameFor s) rest
-        GammaClose -> closeGamma stack n s rest
+        Gamma -> case stepId s of
+          Just g
+            | g `IntSet.member` seen -> go seen rest
+            | otherwise -> Left ("gamma points to an unknown or later block: " <> show g)
+          Nothing -> Left "gamma marker without an id"
+        _ -> go (addId seen s) rest
 
-    pushGamma stack n s rest =
-      case stepId s of
-        Just i -> go (FrameGamma i : stack) (n + 1) rest
-        Nothing -> Left ("step " <> show n <> ": GammaStart has no id")
-
-    closeGamma stack n s rest =
-      case stepId s of
-        Just i -> expect stack n (FrameGamma i) rest
-        Nothing -> Left ("step " <> show n <> ": GammaEnd has no id")
-
-    expect stack n frame rest =
-      case popMatching stack frame of
-        Left msg -> Left ("step " <> show n <> ": " <> msg)
-        Right stack' -> go stack' (n + 1) rest
+    addId seen s = case stepId s of
+      Just i -> IntSet.insert i seen
+      Nothing -> seen
 
 -- | The traversal name: the constructor name, prefixed with a rightward arrow
 -- on opening and a leftward arrow on closing for values that span multiple
@@ -286,8 +219,7 @@ traversalName s =
     Leaf -> stepName s
     Open -> "⟶ " <> stepName s
     Close -> "⟵ " <> stepName s
-    GammaOpen -> stepName s
-    GammaClose -> stepName s
+    Gamma -> stepName s
 
 -- | The connection column for each step: a dot for atomic steps, and a
 -- vertical span (with corners) for nested values.
@@ -297,10 +229,9 @@ connections = go 0
     go _ [] = []
     go d (s : rest) = cell d (stepKind s) : go (next d (stepKind s)) rest
     next d Open = d + 1
-    next d GammaOpen = d + 1
     next d Close = d - 1
-    next d GammaClose = d - 1
     next d Leaf = d
+    next d Gamma = d
 
 cell :: Int -> StepKind -> String
 cell d k = intercalate " " (glyphs d k)
@@ -308,9 +239,8 @@ cell d k = intercalate " " (glyphs d k)
 glyphs :: Int -> StepKind -> [String]
 glyphs d Leaf = replicate d "│" <> ["•"]
 glyphs d Open = replicate d "│" <> ["┌"]
-glyphs d GammaOpen = replicate d "│" <> ["┌"]
 glyphs d Close = replicate (d - 1) "│" <> ["└"]
-glyphs d GammaClose = replicate (d - 1) "│" <> ["└"]
+glyphs d Gamma = replicate d "│" <> ["↩"]
 
 -- | Render the traversal as a titled table: a boxed header with the total
 -- size, then the column table.

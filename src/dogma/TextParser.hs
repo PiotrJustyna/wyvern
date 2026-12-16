@@ -12,9 +12,9 @@ import Text.Read (readMaybe)
 -- Supported syntax (one value per token stream, whitespace/brace driven):
 --
 -- * @1 "action 1"@                    — an 'Action' with numeric id and content
--- * @10@                              — a 'GammaStart'
 -- * @2 "question 2" { … } { … }@      — a 'Question' (YES branch, then NO branch)
--- * a trailing bare id inside the NO branch (e.g. @… 10 }@) — the gamma end
+-- * a trailing bare id inside the NO branch (e.g. @… 2 }@) — a gamma back-edge
+--   to the block with that id
 parseDiagramText :: String -> Either String Diagram
 parseDiagramText input = do
   tokens <- runAlex input lexAll
@@ -53,9 +53,7 @@ parseValue (TokenAction _ s : rest) =
     _ -> do
       (i, c) <- splitAction s
       Right (Action i c, rest)
-parseValue (TokenSoloIdentifier _ s : rest) = do
-  i <- readId s
-  Right (GammaStart i, rest)
+parseValue (TokenSoloIdentifier _ s : _) = Left ("unexpected bare id '" <> s <> "'; a gamma back-edge belongs at the end of a no branch")
 parseValue (t : _) = Left ("unexpected token: " <> show t)
 parseValue [] = Left "unexpected end of input"
 
