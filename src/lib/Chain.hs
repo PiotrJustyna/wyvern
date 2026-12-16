@@ -8,9 +8,8 @@ module Chain
   )
 where
 
-import qualified Data.IntMap.Strict as IntMap
-import Data.List (foldl', intercalate, zipWith6)
-import Data.List.NonEmpty (NonEmpty (..))
+import Data.List (intercalate, zipWith7)
+import Data.List.NonEmpty (NonEmpty (..), toList)
 
 -- | A programmatically assigned identifier.
 type Id = Int
@@ -40,15 +39,15 @@ newtype Diagram = Diagram Chain
   deriving (Eq)
 
 -- | Show a diagram as a table: step index, connection lines, traversal name,
--- id, and content.
+-- id, origin, size, and content.
 instance Show Diagram where
-  show = renderTable . steps
+  show = renderTable . layoutDiagram
 
 instance Show Chain where
-  show = renderTable . chainSteps
+  show = renderTable . layoutChainSteps
 
 instance Show Value where
-  show = renderTable . valueSteps
+  show = renderTable . layoutValueSteps
 
 -- | The kind of a traversal step: an atomic value, the opening/closing of a
 -- question span, or the opening/closing of a gamma connection.
@@ -63,41 +62,143 @@ data Step = Step
     stepContent :: String
   }
 
--- | Flatten a diagram into its linear traversal: one step per line, in the
--- order the diagram is traversed (a question's YES branch before its NO
--- branch).
-steps :: Diagram -> [Step]
-steps (Diagram c) = chainSteps c
+-- Sizing and positioning ------------------------------------------------------
 
-chainSteps :: Chain -> [Step]
-chainSteps (Chain (v :| vs)) = concatMap valueSteps (v : vs)
+-- | A size in "dogma units": (width, height).
+type Size = (Int, Int)
 
-valueSteps :: Value -> [Step]
-valueSteps (Action i content) = [Step Leaf "Action" (show i) content]
-valueSteps Start = [Step Leaf "Start" "" ""]
-valueSteps End = [Step Leaf "End" "" ""]
-valueSteps (GammaStart i) = [Step GammaOpen "GammaStart" (show i) ""]
-valueSteps (Question i content yes (NoChain noVals mgamma)) =
-  [ Step Open "Question" (show i) content,
-    Step Open "YES" "" ""
-  ]
-    ++ chainSteps yes
-    ++ [ Step Close "YES" "" "",
-         Step Open "NO" "" ""
-       ]
-    ++ noChainSteps noVals
-    ++ [ Step Close "NO" "" "",
-         Step Close "Question" "" ""
-       ]
-    ++ maybe [] gammaEnd mgamma
+-- | An origin on the 2d plane, measured from the top-left corner.
+type Origin = (Int, Int)
+
+-- | A traversal step together with, for value steps, its origin and size.
+-- Traversal markers (YES/NO and span brackets) carry nothing.
+data Positioned = Positioned
+  { pStep :: Step,
+    pValue :: Maybe (Origin, Size)
+  }
+
+-- | Component-wise addition (a value's own overhead).
+addSize :: Size -> Size -> Size
+addSize (dw, dh) (w, h) = (w + dw, h + dh)
+
+-- | Horizontal composition (side by side).
+beside :: Size -> Size -> Size
+beside (w1, h1) (w2, h2) = (w1 + w2, max h1 h2)
+
+-- | Vertical composition (stacked).
+above :: Size -> Size -> Size
+above (w1, h1) (w2, h2) = (max w1 w2, h1 + h2)
+
+-- | Render a size as @width x height@.
+showSize :: Size -> String
+showSize (w, h) = show w <> "x" <> show h
+
+-- | Render an origin as @(x,y)@.
+showOrigin :: Origin -> String
+showOrigin (x, y) = "(" <> show x <> "," <> show y <> ")"
+
+-- | Lay out a diagram into positioned steps.
+layoutDiagram :: Diagram -> [Positioned]
+layoutDiagram (Diagram c) = ps
   where
-    gammaEnd g = [Step GammaClose "GammaEnd" (show g) ""]
+    (ps, _, _) = layoutChain (0, 0) [] c
 
--- | Flatten a question's "no" branch: just its values. The gamma end (when
--- present) is emitted by 'valueSteps' after the question closes, so the gamma
--- connection spans the entire question.
-noChainSteps :: NonEmpty Value -> [Step]
-noChainSteps = concatMap valueSteps
+-- | Lay out a chain into positioned steps (used by 'Show').
+layoutChainSteps :: Chain -> [Positioned]
+layoutChainSteps c = ps
+  where
+    (ps, _, _) = layoutChain (0, 0) [] c
+
+-- | Lay out a single value into positioned steps (used by 'Show').
+layoutValueSteps :: Value -> [Positioned]
+layoutValueSteps v = ps
+  where
+    (ps, _, _) = layoutValue (0, 0) [] v
+
+-- | Lay out a chain vertically, returning positioned steps and its size.
+layoutChain :: Origin -> [Id] -> Chain -> ([Positioned], Size, [Id])
+layoutChain origin gammas (Chain (v :| vs)) = (ps, sz, gammas')
+  where
+    (ps, sz, gammas', _) = layoutValues origin gammas (v : vs)
+
+-- | Lay out values vertically. Consumes values until the innermost open gamma
+-- connection (if any) is closed, so a gamma wraps exactly the values between
+-- its start and its end. Returns the positioned steps, the size of the consumed
+-- values, the updated gamma stack, and any unconsumed values.
+layoutValues :: Origin -> [Id] -> [Value] -> ([Positioned], Size, [Id], [Value])
+layoutValues _ gammas [] = ([], (0, 0), gammas, [])
+layoutValues (x, y) gammas (v : vs) =
+  case v of
+    GammaStart i -> layoutGamma (x, y) i gammas vs
+    _ ->
+      let (ps, sz, gammas') = layoutValue (x, y) gammas v
+       in if gammaClosed gammas gammas'
+            then (ps, sz, gammas', vs)
+            else
+              let (ps', sz', gammas'', rest) = layoutValues (x, y + snd sz) gammas' vs
+               in (ps ++ ps', above sz sz', gammas'', rest)
+
+-- | Lay out a gamma connection: it opens at the given origin and wraps the
+-- following values (laid out offset by one unit) until the matching gamma end
+-- closes it. Remaining values continue after the gamma, at the outer level.
+layoutGamma :: Origin -> Id -> [Id] -> [Value] -> ([Positioned], Size, [Id], [Value])
+layoutGamma (x, y) i gammas vs =
+  (openG : innerPs ++ outerPs, above gammaSize outerSize, gammasFinal, restFinal)
+  where
+    (innerPs, innerSize, gammasAfter, rest) = layoutValues (x + 1, y + 1) (i : gammas) vs
+    gammaSize = addSize (1, 1) innerSize
+    openG = Positioned (Step GammaOpen "GammaStart" (show i) "") (Just ((x, y), gammaSize))
+    (outerPs, outerSize, gammasFinal, restFinal) = layoutValues (x, y + snd gammaSize) gammasAfter rest
+
+-- | Lay out a single value (a leaf or a question).
+layoutValue :: Origin -> [Id] -> Value -> ([Positioned], Size, [Id])
+layoutValue (x, y) gammas (Action i content) = ([leaf (Step Leaf "Action" (show i) content) (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas Start = ([leaf (Step Leaf "Start" "" "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas End = ([leaf (Step Leaf "End" "" "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas (GammaStart i) = ([leaf (Step GammaOpen "GammaStart" (show i) "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas (Question i content yes (NoChain noVals mgamma)) =
+  layoutQuestion (x, y) gammas i content yes noVals mgamma
+
+-- | Lay out a question: its YES branch on the left, its NO branch on the
+-- right, both beneath the question header. A gamma end (when present) closes
+-- the innermost gamma connection after the question itself closes.
+layoutQuestion :: Origin -> [Id] -> Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size, [Id])
+layoutQuestion (x, y) gammas i content yes noVals mgamma =
+  ( openQ : openYes : yesPs ++ [closeYes, openNo] ++ noPs ++ [closeNo, closeQ] ++ gammaEndPs,
+    qSize,
+    gammasAfter
+  )
+  where
+    (yesPs, yesSize, gammas1) = layoutChain (x, y + 1) gammas yes
+    (noPs, noSize, gammas2, _) = layoutValues (x + fst yesSize, y + 1) gammas1 (toList noVals)
+    qSize = addSize (0, 1) (beside yesSize noSize)
+    openQ = Positioned (Step Open "Question" (show i) content) (Just ((x, y), qSize))
+    openYes = marker (Step Open "YES" "" "")
+    closeYes = marker (Step Close "YES" "" "")
+    openNo = marker (Step Open "NO" "" "")
+    closeNo = marker (Step Close "NO" "" "")
+    closeQ = marker (Step Close "Question" "" "")
+    (gammaEndPs, gammasAfter) = case mgamma of
+      Nothing -> ([], gammas2)
+      Just g -> ([marker (Step GammaClose "GammaEnd" (show g) "")], popGamma g gammas2)
+
+-- | A positioned value step (an atomic value with its 1x1 size).
+leaf :: Step -> Origin -> Positioned
+leaf s (x, y) = Positioned s (Just ((x, y), (1, 1)))
+
+-- | A positioned traversal marker (no origin or size).
+marker :: Step -> Positioned
+marker s = Positioned s Nothing
+
+-- | Did processing a value close the innermost open gamma connection?
+gammaClosed :: [Id] -> [Id] -> Bool
+gammaClosed gammas gammas' = length gammas' < length gammas
+
+-- | Pop the innermost open gamma connection. The happy path is assumed: the
+-- id always matches the top of the stack.
+popGamma :: Id -> [Id] -> [Id]
+popGamma _ (_ : rest) = rest
+popGamma _ [] = []
 
 -- | The traversal name: the constructor name, prefixed with a rightward arrow
 -- on opening and a leftward arrow on closing for values that span multiple
@@ -134,96 +235,29 @@ glyphs d GammaOpen = replicate d "│" <> ["┌"]
 glyphs d Close = replicate (d - 1) "│" <> ["└"]
 glyphs d GammaClose = replicate (d - 1) "│" <> ["└"]
 
--- Sizing ----------------------------------------------------------------------
-
--- | A size in "dogma units": (width, height).
-type Size = (Int, Int)
-
--- | Component-wise addition (a value's own overhead).
-addSize :: Size -> Size -> Size
-addSize (dw, dh) (w, h) = (w + dw, h + dh)
-
--- | Horizontal composition (side by side).
-beside :: Size -> Size -> Size
-beside (w1, h1) (w2, h2) = (w1 + w2, max h1 h2)
-
--- | Vertical composition (stacked).
-above :: Size -> Size -> Size
-above (w1, h1) (w2, h2) = (max w1 w2, h1 + h2)
-
--- | Render a size as @width x height@.
-showSize :: Size -> String
-showSize (w, h) = show w <> "x" <> show h
-
--- | How a span composes its children: questions lay branches side by side,
--- everything else stacks vertically.
-data Compose = Above | Beside
-
--- | A stack frame for an open span: its composition rule, accumulated size,
--- and the index of its opening step (for back-filling the size there).
-data Frame = Frame
-  { frameCompose :: Compose,
-    frameSize :: Size,
-    frameOpenIndex :: Int
-  }
-
--- | The size shown on each step: a leaf's own size, a question's size on its
--- opening step, and a gamma pair's size on its start.
-computeSizes :: [Step] -> [Maybe Size]
-computeSizes steps = map (`IntMap.lookup` sizes) [0 .. length steps - 1]
-  where
-    (_, sizes) = foldl' step' ([Frame Above (0, 0) (-1)], IntMap.empty) (zip [0 ..] steps)
-
-    step' (stack, m) (i, s) = case stepKind s of
-      Leaf -> (addTop (1, 1) stack, IntMap.insert i (1, 1) m)
-      Open -> (push (if isQuestion s then Beside else Above) i stack, m)
-      Close -> closeSpan s stack m
-      GammaOpen -> (push Above i stack, m)
-      GammaClose ->
-        let (f, stack') = pop stack
-            size = addSize (1, 1) (frameSize f)
-         in (addTop size stack', IntMap.insert (frameOpenIndex f) size m)
-
-    closeSpan s stack m =
-      let (f, stack') = pop stack
-          size = addSize (if isQuestion s then (0, 1) else (0, 0)) (frameSize f)
-          m' = if isQuestion s then IntMap.insert (frameOpenIndex f) size m else m
-       in (addTop size stack', m')
-
-    isQuestion s = stepName s == "Question"
-
-    addTop size (f : rest) =
-      Frame (frameCompose f) (compose (frameCompose f) (frameSize f) size) (frameOpenIndex f) : rest
-    addTop _ [] = []
-
-    push c i stack = Frame c (0, 0) i : stack
-
-    pop (f : rest) = (f, rest)
-    pop [] = (Frame Above (0, 0) (-1), [])
-
-    compose Above = above
-    compose Beside = beside
-
 -- | Render the traversal as a table.
-renderTable :: [Step] -> String
-renderTable st = intercalate "\n" (header : separator : rows)
+renderTable :: [Positioned] -> String
+renderTable ps = intercalate "\n" (header : separator : rows)
   where
+    st = map pStep ps
     cells = connections st
     names = map traversalName st
     ids = map stepId st
-    sizes = map (maybe "" showSize) (computeSizes st)
+    origins = map (maybe "" showOrigin . fmap fst . pValue) ps
+    sizes = map (maybe "" showSize . fmap snd . pValue) ps
     contents = map stepContent st
     indices = [1 .. length st]
     idxCol = max (length "steps") (length (show (length st)))
     connCol = maximum (length "connections" : map length cells)
     nameCol = maximum (length "traversal" : map length names)
     idCol = maximum (length "id" : map length ids)
+    originCol = maximum (length "origin" : map length origins)
     sizeCol = maximum (length "size" : map length sizes)
     contentCol = maximum (length "content" : map length contents)
-    header = padLeft idxCol "steps" <> sep <> padRight connCol "connections" <> sep <> padRight nameCol "traversal" <> sep <> padRight idCol "id" <> sep <> padRight sizeCol "size" <> sep <> "content"
-    separator = replicate idxCol '─' <> "─┼─" <> replicate connCol '─' <> "─┼─" <> replicate nameCol '─' <> "─┼─" <> replicate idCol '─' <> "─┼─" <> replicate sizeCol '─' <> "─┼─" <> replicate contentCol '─'
-    rows = zipWith6 row indices cells names ids sizes contents
-    row i c n vid sz txt = padLeft idxCol (show i) <> sep <> padRight connCol c <> sep <> padRight nameCol n <> sep <> padRight idCol vid <> sep <> padRight sizeCol sz <> sep <> txt
+    header = padLeft idxCol "steps" <> sep <> padRight connCol "connections" <> sep <> padRight nameCol "traversal" <> sep <> padRight idCol "id" <> sep <> padRight originCol "origin" <> sep <> padRight sizeCol "size" <> sep <> "content"
+    separator = replicate idxCol '─' <> "─┼─" <> replicate connCol '─' <> "─┼─" <> replicate nameCol '─' <> "─┼─" <> replicate idCol '─' <> "─┼─" <> replicate originCol '─' <> "─┼─" <> replicate sizeCol '─' <> "─┼─" <> replicate contentCol '─'
+    rows = zipWith7 row indices cells names ids origins sizes contents
+    row i c n vid o sz txt = padLeft idxCol (show i) <> sep <> padRight connCol c <> sep <> padRight nameCol n <> sep <> padRight idCol vid <> sep <> padRight originCol o <> sep <> padRight sizeCol sz <> sep <> txt
     sep = " │ "
 
 padLeft :: Int -> String -> String
