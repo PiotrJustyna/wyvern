@@ -5,6 +5,7 @@ module Chain
     NoChain (..),
     NonEmpty (..),
     Id,
+    validate,
   )
 where
 
@@ -65,7 +66,7 @@ data StepKind = Leaf | Open | Close | GammaOpen | GammaClose
 data Step = Step
   { stepKind :: StepKind,
     stepName :: String,
-    stepId :: String,
+    stepId :: Maybe Id,
     stepContent :: String
   }
 
@@ -156,15 +157,15 @@ layoutGamma (x, y) i gammas vs =
   where
     (innerPs, innerSize, gammasAfter, rest) = layoutValues (x, y + 1) (i : gammas) vs
     gammaSize = addSize (1, 1) innerSize
-    openG = Positioned (Step GammaOpen "GammaStart" (show i) "") (Just ((x, y), gammaSize))
+    openG = Positioned (Step GammaOpen "GammaStart" (Just i) "") (Just ((x, y), gammaSize))
     (outerPs, outerSize, gammasFinal, restFinal) = layoutValues (x, y + snd gammaSize) gammasAfter rest
 
 -- | Lay out a single value (a leaf or a question).
 layoutValue :: Origin -> [Id] -> Value -> ([Positioned], Size, [Id])
-layoutValue (x, y) gammas (Action i content) = ([leaf (Step Leaf "Action" (show i) content) (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas Start = ([leaf (Step Leaf "Start" "" "") (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas End = ([leaf (Step Leaf "End" "" "") (x, y)], (1, 1), gammas)
-layoutValue (x, y) gammas (GammaStart i) = ([leaf (Step GammaOpen "GammaStart" (show i) "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas (Action i content) = ([leaf (Step Leaf "Action" (Just i) content) (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas Start = ([leaf (Step Leaf "Start" Nothing "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas End = ([leaf (Step Leaf "End" Nothing "") (x, y)], (1, 1), gammas)
+layoutValue (x, y) gammas (GammaStart i) = ([leaf (Step GammaOpen "GammaStart" (Just i) "") (x, y)], (1, 1), gammas)
 layoutValue (x, y) gammas (Question i content yes (NoChain noVals mgamma)) =
   layoutQuestion (x, y) gammas i content yes noVals mgamma
 
@@ -181,15 +182,15 @@ layoutQuestion (x, y) gammas i content yes noVals mgamma =
     (yesPs, yesSize, gammas1) = layoutChain (x, y + 1) gammas yes
     (noPs, noSize, gammas2, _) = layoutValues (x + fst yesSize, y + 1) gammas1 (toList noVals)
     qSize = addSize (0, 1) (beside yesSize noSize)
-    openQ = Positioned (Step Open "Question" (show i) content) (Just ((x, y), qSize))
-    openYes = marker (Step Open "YES" "" "")
-    closeYes = marker (Step Close "YES" "" "")
-    openNo = marker (Step Open "NO" "" "")
-    closeNo = marker (Step Close "NO" "" "")
-    closeQ = marker (Step Close "Question" "" "")
+    openQ = Positioned (Step Open "Question" (Just i) content) (Just ((x, y), qSize))
+    openYes = marker (Step Open "YES" Nothing "")
+    closeYes = marker (Step Close "YES" Nothing "")
+    openNo = marker (Step Open "NO" Nothing "")
+    closeNo = marker (Step Close "NO" Nothing "")
+    closeQ = marker (Step Close "Question" Nothing "")
     (gammaEndPs, gammasAfter) = case mgamma of
       Nothing -> ([], gammas2)
-      Just g -> ([marker (Step GammaClose "GammaEnd" (show g) "")], popGamma g gammas2)
+      Just g -> ([marker (Step GammaClose "GammaEnd" (Just g) "")], popGamma g gammas2)
 
 -- | A positioned value step (an atomic value with its 1x1 size).
 leaf :: Step -> Origin -> Positioned
@@ -208,6 +209,73 @@ gammaClosed gammas gammas' = length gammas' < length gammas
 popGamma :: Id -> [Id] -> [Id]
 popGamma _ (_ : rest) = rest
 popGamma _ [] = []
+
+-- Validation -------------------------------------------------------------------
+
+-- | An open connection on the traversal stack.
+data Frame
+  = FrameQuestion
+  | FrameYes
+  | FrameNo
+  | FrameGamma Id
+  deriving (Eq, Show)
+
+-- | Describe a frame for error messages.
+describeFrame :: Frame -> String
+describeFrame FrameQuestion = "Question"
+describeFrame FrameYes = "YES"
+describeFrame FrameNo = "NO"
+describeFrame (FrameGamma i) = "Gamma " <> show i
+
+-- | The frame an 'Open' or 'Close' step names.
+frameFor :: Step -> Frame
+frameFor s = case stepName s of
+  "YES" -> FrameYes
+  "NO" -> FrameNo
+  _ -> FrameQuestion
+
+-- | Pop the top of the stack, requiring it to match the expected frame.
+popMatching :: [Frame] -> Frame -> Either String [Frame]
+popMatching (top : rest) expected
+  | top == expected = Right rest
+  | otherwise = Left ("cannot close " <> describeFrame expected <> "; " <> describeFrame top <> " is still open")
+popMatching [] expected = Left ("cannot close " <> describeFrame expected <> "; nothing is open")
+
+-- | Validate a diagram's traversal, returning the first error found.
+validate :: Diagram -> Either String ()
+validate = validateSteps . map pStep . fst . layoutDiagram
+
+-- | Validate a flat traversal: every close must match the innermost open
+-- connection, and every connection must be closed by the end. Linear time.
+validateSteps :: [Step] -> Either String ()
+validateSteps = go [] 1
+  where
+    go stack _ [] =
+      case stack of
+        [] -> Right ()
+        f : _ -> Left ("unclosed connection: " <> describeFrame f)
+    go stack n (s : rest) =
+      case stepKind s of
+        Leaf -> go stack (n + 1) rest
+        Open -> go (frameFor s : stack) (n + 1) rest
+        GammaOpen -> pushGamma stack n s rest
+        Close -> expect stack n (frameFor s) rest
+        GammaClose -> closeGamma stack n s rest
+
+    pushGamma stack n s rest =
+      case stepId s of
+        Just i -> go (FrameGamma i : stack) (n + 1) rest
+        Nothing -> Left ("step " <> show n <> ": GammaStart has no id")
+
+    closeGamma stack n s rest =
+      case stepId s of
+        Just i -> expect stack n (FrameGamma i) rest
+        Nothing -> Left ("step " <> show n <> ": GammaEnd has no id")
+
+    expect stack n frame rest =
+      case popMatching stack frame of
+        Left msg -> Left ("step " <> show n <> ": " <> msg)
+        Right stack' -> go stack' (n + 1) rest
 
 -- | The traversal name: the constructor name, prefixed with a rightward arrow
 -- on opening and a leftward arrow on closing for values that span multiple
@@ -254,7 +322,7 @@ renderTable title total ps = intercalate "\n" (boxedHeader <> (header : separato
     boxedHeader = box (length separator) titleLine
     cells = connections st
     names = map traversalName st
-    ids = map stepId st
+    ids = map (maybe "" show . stepId) st
     origins = map (maybe "" showOrigin . fmap fst . pValue) ps
     sizes = map (maybe "" showSize . fmap snd . pValue) ps
     contents = map stepContent st
