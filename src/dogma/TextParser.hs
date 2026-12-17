@@ -13,8 +13,10 @@ import Lexer (Token (..), lexAll, runAlex)
 -- * @1 "action 1"@                    — an 'Action' with an id and content
 -- * @"action 1"@                      — an 'Action' with content only (no id)
 -- * @2 "question 2" { … } { … }@      — a 'Question' (YES branch, then NO branch)
--- * a trailing bare id inside the NO branch (e.g. @… 2 }@) — a gamma back-edge
---   to the block with that id
+-- * @h1 "headline 1" { … }@          — a 'Headline' (a body chain, optionally
+--   ending in a gamma back-edge)
+-- * a trailing bare id inside the NO branch or a headline body (e.g. @… 2 }@)
+--   — a gamma back-edge to the block with that id
 parseDiagramText :: String -> Either String Diagram
 parseDiagramText input = do
   tokens <- runAlex input lexAll
@@ -28,14 +30,12 @@ parseDiagram tokens = do
     t : _ -> Left ("unexpected trailing input: " <> show t)
 
 bookend :: Chain -> Chain
-bookend (Chain (v :| vs)) = Chain (Start :| (v : vs <> [End]))
+bookend (Chain vs) = Chain (Start : vs ++ [End])
 
 parseChain :: [Token] -> Either String (Chain, [Token])
 parseChain tokens = do
   (values, rest) <- parseValues tokens
-  case values of
-    [] -> Left "empty chain"
-    v : vs -> Right (Chain (v :| vs), rest)
+  Right (Chain values, rest)
 
 parseValues :: [Token] -> Either String ([Value], [Token])
 parseValues (t : rest)
@@ -49,38 +49,41 @@ parseValues [] = Right ([], [])
 parseValue :: [Token] -> Either String (Value, [Token])
 parseValue (TokenAction _ s : rest) =
   case rest of
-    TokenOCB _ : _ -> parseQuestion s rest
+    TokenOCB _ : _ -> parseQuestionOrHeadline s rest
     _ -> let (i, c) = splitAction s in Right (Action i c, rest)
 parseValue (TokenSoloIdentifier _ s : _) = Left ("unexpected bare id '" <> s <> "'; a gamma back-edge belongs at the end of a no branch")
 parseValue (t : _) = Left ("unexpected token: " <> show t)
 parseValue [] = Left "unexpected end of input"
 
-parseQuestion :: String -> [Token] -> Either String (Value, [Token])
-parseQuestion actionStr (TokenOCB _ : rest) = do
-  (yes, rest1) <- parseChain rest
-  rest2 <- expectCloseBrace rest1
-  (noValues, gammaEnd, rest3) <- parseNoChain rest2
-  let (i, c) = splitAction actionStr
-  Right (Question i c yes (NoChain noValues gammaEnd), rest3)
-parseQuestion _ _ = Left "expected '{' after question"
+parseQuestionOrHeadline :: String -> [Token] -> Either String (Value, [Token])
+parseQuestionOrHeadline actionStr tokens@(TokenOCB _ : _) = do
+  (bodyValues, bodyGamma, rest1) <- parseChainWithGamma tokens
+  case rest1 of
+    TokenOCB _ : _ ->
+      -- Two brace groups: a question. The first group is the YES branch, which
+      -- must not carry a gamma back-edge.
+      case bodyGamma of
+        Just g -> Left ("unexpected gamma in yes branch: " <> g)
+        Nothing -> do
+          (noValues, gammaEnd, rest2) <- parseChainWithGamma rest1
+          let (i, c) = splitAction actionStr
+          Right (Question i c (Chain bodyValues) (Branch noValues gammaEnd), rest2)
+    _ ->
+      -- One brace group: a headline.
+      let (i, c) = splitAction actionStr
+       in Right (Headline i c (Branch bodyValues bodyGamma), rest1)
+parseQuestionOrHeadline _ _ = Left "expected '{' after question or headline"
 
-expectCloseBrace :: [Token] -> Either String [Token]
-expectCloseBrace (TokenCCB _ : rest) = Right rest
-expectCloseBrace (t : _) = Left ("expected '}' but got: " <> show t)
-expectCloseBrace [] = Left "expected '}' but reached end of input"
-
-parseNoChain :: [Token] -> Either String (NonEmpty Value, Maybe Id, [Token])
-parseNoChain (TokenOCB _ : rest) = do
+parseChainWithGamma :: [Token] -> Either String ([Value], Maybe Id, [Token])
+parseChainWithGamma (TokenOCB _ : rest) = do
   (values, rest') <- parseNoValues rest
-  case values of
-    [] -> Left "empty no branch"
-    v : vs -> case rest' of
-      TokenSoloIdentifier _ s : TokenCCB _ : rest'' -> Right (v :| vs, Just s, rest'')
-      TokenCCB _ : rest'' -> Right (v :| vs, Nothing, rest'')
-      t : _ -> Left ("expected '}' after no branch: " <> show t)
-      [] -> Left "unterminated no branch"
-parseNoChain (t : _) = Left ("expected '{' for no branch: " <> show t)
-parseNoChain [] = Left "expected '{' for no branch"
+  case rest' of
+    TokenSoloIdentifier _ s : TokenCCB _ : rest'' -> Right (values, Just s, rest'')
+    TokenCCB _ : rest'' -> Right (values, Nothing, rest'')
+    t : _ -> Left ("expected '}' after chain: " <> show t)
+    [] -> Left "unterminated chain"
+parseChainWithGamma (t : _) = Left ("expected '{' for chain: " <> show t)
+parseChainWithGamma [] = Left "expected '{' for chain"
 
 parseNoValues :: [Token] -> Either String ([Value], [Token])
 parseNoValues (t : rest)
@@ -94,7 +97,7 @@ parseNoValues [] = Right ([], [])
 parseNoValue :: [Token] -> Either String (Value, [Token])
 parseNoValue (TokenAction _ s : rest) =
   case rest of
-    TokenOCB _ : _ -> parseQuestion s rest
+    TokenOCB _ : _ -> parseQuestionOrHeadline s rest
     _ -> let (i, c) = splitAction s in Right (Action i c, rest)
 parseNoValue (t : _) = Left ("unexpected token in no branch: " <> show t)
 parseNoValue [] = Left "unexpected end in no branch"

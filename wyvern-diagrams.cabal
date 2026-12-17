@@ -28,6 +28,8 @@ library
                       Constants
                       Blocks
                       Chain
+                      ShowText
+                      ShowSVG
                       PositionedBlock
                       PositionedBlockV3
                       HelperDiagrams

@@ -62,12 +62,12 @@ demo: lint format
 
 dogma: lint format
 	cabal run wyvern-dogma -- \
-	    -i "./diagrams/general/simple-diagram-2.txt"
+	    -i "./diagrams/general/simple-diagram-7.txt"
 
 time: build
 	@bin=$$(cabal list-bin wyvern-dogma); \
 	TIMEFORMAT='elapsed: %6R s'; \
-	time $$bin -i "./diagrams/general/simple-diagram-2.txt"
+	time $$bin -i "./diagrams/general/simple-diagram-7.txt"
 
 repl:
 	cabal repl wyvern-diagrams --repl-options="-fbreak-on-error -fbreak-on-exception"

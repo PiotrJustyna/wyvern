@@ -15,10 +15,13 @@ import Options.Applicative
     strOption,
     (<**>),
   )
+import ShowSVG (renderSvg)
+import ShowText (renderText)
 import TextParser (parseDiagramText)
 
 data Arguments = Arguments
-  { inputPath :: String
+  { inputPath :: String,
+    outputPath :: String
   }
 
 parseInput :: Parser Arguments
@@ -30,6 +33,12 @@ parseInput =
           <> metavar "PATH"
           <> help "Path to input *.txt diagram file."
       )
+    <*> strOption
+      ( long "outputPath"
+          <> short 'o'
+          <> metavar "PATH"
+          <> help "Path to output *.svg diagram file."
+      )
 
 main :: IO ()
 main = do
@@ -40,6 +49,8 @@ main = do
     Right diagram ->
       case validate diagram of
         Left err -> putStrLn ("VALIDATION ERROR: " <> err)
-        Right () -> print diagram
+        Right () -> do
+          putStrLn (renderText diagram)
+          writeFile (outputPath args) (renderSvg diagram)
   where
     options = info (parseInput <**> helper) (fullDesc <> header "Wyvern Dogma")
