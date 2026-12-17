@@ -5,6 +5,7 @@
 *.idea
 dist-newstyle
 .zed
+diagrams/general/dogma/
 Parser.info
 Parser.hs
 Lexer*.info
