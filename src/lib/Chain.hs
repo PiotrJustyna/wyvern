@@ -9,13 +9,15 @@ module Chain
   )
 where
 
-import qualified Data.IntMap.Strict as IntMap
-import qualified Data.IntSet as IntSet
 import Data.List (intercalate, zipWith7)
 import Data.List.NonEmpty (NonEmpty (..), toList)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe)
+import qualified Data.Set as Set
 
--- | A programmatically assigned identifier.
-type Id = Int
+-- | A user-defined identifier (alphanumeric, backwards-compatible with existing
+-- diagrams).
+type Id = String
 
 -- | A non-empty chain of values.
 newtype Chain = Chain (NonEmpty Value)
@@ -104,10 +106,10 @@ gammaShift :: Size
 gammaShift = (1, 1)
 
 -- | Add room for a value's incoming gamma connections.
-grow :: Size -> IntMap.IntMap Int -> Maybe Id -> Size
+grow :: Size -> Map.Map Id Int -> Maybe Id -> Size
 grow sz _ Nothing = sz
 grow (w, h) incoming (Just i) =
-  let n = IntMap.findWithDefault 0 i incoming
+  let n = Map.findWithDefault 0 i incoming
       (sw, sh) = gammaShift
    in (w + n * sw, h + n * sh)
 
@@ -120,13 +122,13 @@ showOrigin :: Origin -> String
 showOrigin (x, y) = "(" <> show x <> "," <> show y <> ")"
 
 -- | Count how many gamma back-edges point at each id.
-incomingGammasChain :: Chain -> IntMap.IntMap Int
-incomingGammasChain (Chain (v :| vs)) = foldl countValue IntMap.empty (v : vs)
+incomingGammasChain :: Chain -> Map.Map Id Int
+incomingGammasChain (Chain (v :| vs)) = foldl countValue Map.empty (v : vs)
 
-incomingGammasValue :: Value -> IntMap.IntMap Int
-incomingGammasValue = countValue IntMap.empty
+incomingGammasValue :: Value -> Map.Map Id Int
+incomingGammasValue = countValue Map.empty
 
-countValue :: IntMap.IntMap Int -> Value -> IntMap.IntMap Int
+countValue :: Map.Map Id Int -> Value -> Map.Map Id Int
 countValue m (Action _ _) = m
 countValue m Start = m
 countValue m End = m
@@ -135,7 +137,7 @@ countValue m (Question _ _ (Chain (v :| vs)) (NoChain noVals mgamma)) =
       m2 = foldl countValue m1 (toList noVals)
    in case mgamma of
         Nothing -> m2
-        Just g -> IntMap.insertWith (+) g 1 m2
+        Just g -> Map.insertWith (+) g 1 m2
 
 -- | Lay out a diagram into positioned steps and its total size.
 layoutDiagram :: Diagram -> ([Positioned], Size)
@@ -150,17 +152,17 @@ layoutValueTop :: Value -> ([Positioned], Size)
 layoutValueTop v = layoutValue (0, 0) (incomingGammasValue v) v
 
 -- | Lay out a chain vertically, returning positioned steps and its size.
-layoutChain :: Origin -> IntMap.IntMap Int -> Chain -> ([Positioned], Size)
+layoutChain :: Origin -> Map.Map Id Int -> Chain -> ([Positioned], Size)
 layoutChain origin incoming (Chain (v :| vs)) = layoutValues origin incoming (v : vs)
 
-layoutValues :: Origin -> IntMap.IntMap Int -> [Value] -> ([Positioned], Size)
+layoutValues :: Origin -> Map.Map Id Int -> [Value] -> ([Positioned], Size)
 layoutValues _ _ [] = ([], (0, 0))
 layoutValues (x, y) incoming (v : vs) =
   let (ps, sz) = layoutValue (x, y) incoming v
       (ps', sz') = layoutValues (x, y + snd sz) incoming vs
    in (ps ++ ps', above sz sz')
 
-layoutValue :: Origin -> IntMap.IntMap Int -> Value -> ([Positioned], Size)
+layoutValue :: Origin -> Map.Map Id Int -> Value -> ([Positioned], Size)
 layoutValue (x, y) incoming (Action i content) =
   let sz = grow (1, 1) incoming i
    in ([leaf (Step Leaf "Action" i content) (x, y) sz], sz)
@@ -169,7 +171,7 @@ layoutValue (x, y) _ End = ([leaf (Step Leaf "End" Nothing "") (x, y) (1, 1)], (
 layoutValue (x, y) incoming (Question i content yes (NoChain noVals mgamma)) =
   layoutQuestion (x, y) incoming i content yes noVals mgamma
 
-layoutQuestion :: Origin -> IntMap.IntMap Int -> Maybe Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size)
+layoutQuestion :: Origin -> Map.Map Id Int -> Maybe Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size)
 layoutQuestion (x, y) incoming i content yes noVals mgamma =
   (openQ : openYes : yesPs ++ [closeYes, openNo] ++ noPs ++ [closeNo, closeQ] ++ gammaEndPs, qSize)
   where
@@ -203,20 +205,20 @@ validate :: Diagram -> Either String ()
 validate = validateSteps . map pStep . fst . layoutDiagram
 
 validateSteps :: [Step] -> Either String ()
-validateSteps = go IntSet.empty
+validateSteps = go Set.empty
   where
     go _ [] = Right ()
     go seen (s : rest) =
       case stepKind s of
         Gamma -> case stepId s of
           Just g
-            | g `IntSet.member` seen -> go seen rest
-            | otherwise -> Left ("gamma points to an unknown or later block: " <> show g)
+            | g `Set.member` seen -> go seen rest
+            | otherwise -> Left ("gamma points to an unknown or later block: " <> g)
           Nothing -> Left "gamma marker without an id"
         _ -> go (addId seen s) rest
 
     addId seen s = case stepId s of
-      Just i -> IntSet.insert i seen
+      Just i -> Set.insert i seen
       Nothing -> seen
 
 -- | The traversal name: the constructor name, prefixed with a rightward arrow
@@ -261,7 +263,7 @@ renderTable title total ps = intercalate "\n" (boxedHeader <> (header : separato
     boxedHeader = box (length separator) titleLine
     cells = connections st
     names = map traversalName st
-    ids = map (maybe "" show . stepId) st
+    ids = map (fromMaybe "" . stepId) st
     origins = map (maybe "" showOrigin . fmap fst . pValue) ps
     sizes = map (maybe "" showSize . fmap snd . pValue) ps
     contents = map stepContent st

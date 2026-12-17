@@ -4,14 +4,13 @@ import Chain
 import Data.Char (isSpace)
 import Data.List (dropWhileEnd)
 import Lexer (Token (..), lexAll, runAlex)
-import Text.Read (readMaybe)
 
 -- | Parse diagram source text into a 'Diagram', auto-adding 'Start' and 'End'
 -- terminators around the parsed chain.
 --
 -- Supported syntax (one value per token stream, whitespace/brace driven):
 --
--- * @1 "action 1"@                    — an 'Action' with a numeric id and content
+-- * @1 "action 1"@                    — an 'Action' with an id and content
 -- * @"action 1"@                      — an 'Action' with content only (no id)
 -- * @2 "question 2" { … } { … }@      — a 'Question' (YES branch, then NO branch)
 -- * a trailing bare id inside the NO branch (e.g. @… 2 }@) — a gamma back-edge
@@ -51,9 +50,7 @@ parseValue :: [Token] -> Either String (Value, [Token])
 parseValue (TokenAction _ s : rest) =
   case rest of
     TokenOCB _ : _ -> parseQuestion s rest
-    _ -> do
-      (i, c) <- splitAction s
-      Right (Action i c, rest)
+    _ -> let (i, c) = splitAction s in Right (Action i c, rest)
 parseValue (TokenSoloIdentifier _ s : _) = Left ("unexpected bare id '" <> s <> "'; a gamma back-edge belongs at the end of a no branch")
 parseValue (t : _) = Left ("unexpected token: " <> show t)
 parseValue [] = Left "unexpected end of input"
@@ -63,7 +60,7 @@ parseQuestion actionStr (TokenOCB _ : rest) = do
   (yes, rest1) <- parseChain rest
   rest2 <- expectCloseBrace rest1
   (noValues, gammaEnd, rest3) <- parseNoChain rest2
-  (i, c) <- splitAction actionStr
+  let (i, c) = splitAction actionStr
   Right (Question i c yes (NoChain noValues gammaEnd), rest3)
 parseQuestion _ _ = Left "expected '{' after question"
 
@@ -78,9 +75,7 @@ parseNoChain (TokenOCB _ : rest) = do
   case values of
     [] -> Left "empty no branch"
     v : vs -> case rest' of
-      TokenSoloIdentifier _ s : TokenCCB _ : rest'' -> do
-        i <- readId s
-        Right (v :| vs, Just i, rest'')
+      TokenSoloIdentifier _ s : TokenCCB _ : rest'' -> Right (v :| vs, Just s, rest'')
       TokenCCB _ : rest'' -> Right (v :| vs, Nothing, rest'')
       t : _ -> Left ("expected '}' after no branch: " <> show t)
       [] -> Left "unterminated no branch"
@@ -100,9 +95,7 @@ parseNoValue :: [Token] -> Either String (Value, [Token])
 parseNoValue (TokenAction _ s : rest) =
   case rest of
     TokenOCB _ : _ -> parseQuestion s rest
-    _ -> do
-      (i, c) <- splitAction s
-      Right (Action i c, rest)
+    _ -> let (i, c) = splitAction s in Right (Action i c, rest)
 parseNoValue (t : _) = Left ("unexpected token in no branch: " <> show t)
 parseNoValue [] = Left "unexpected end in no branch"
 
@@ -114,21 +107,14 @@ isSoloId :: Token -> Bool
 isSoloId (TokenSoloIdentifier _ _) = True
 isSoloId _ = False
 
-splitAction :: String -> Either String (Maybe Id, String)
+splitAction :: String -> (Maybe Id, String)
 splitAction s =
   let (idPart, rest) = break (== '"') s
       content = takeWhile (/= '"') (drop 1 rest)
       trimmed = trim idPart
    in if null trimmed || trimmed == "#"
-        then Right (Nothing, content)
-        else case readMaybe trimmed of
-          Just i -> Right (Just i, content)
-          Nothing -> Left ("expected a numeric id in action: " <> s)
-
-readId :: String -> Either String Id
-readId s = case readMaybe s of
-  Just i -> Right i
-  Nothing -> Left ("expected a numeric id but got: " <> s)
+        then (Nothing, content)
+        else (Just trimmed, content)
 
 trim :: String -> String
 trim = dropWhileEnd isSpace . dropWhile isSpace
