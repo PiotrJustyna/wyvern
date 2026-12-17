@@ -24,10 +24,10 @@ newtype Chain = Chain (NonEmpty Value)
 -- | A value in a diagram: a terminator ('Start'/'End'), an 'Action', or a
 -- 'Question' with YES/NO branches.
 data Value
-  = Action Id String
+  = Action (Maybe Id) String
   | Start
   | End
-  | Question Id String Chain NoChain
+  | Question (Maybe Id) String Chain NoChain
   deriving (Eq)
 
 -- | A question's "no" branch: a non-empty chain of values, optionally ending in
@@ -104,8 +104,9 @@ gammaShift :: Size
 gammaShift = (1, 1)
 
 -- | Add room for a value's incoming gamma connections.
-grow :: Size -> IntMap.IntMap Int -> Id -> Size
-grow (w, h) incoming i =
+grow :: Size -> IntMap.IntMap Int -> Maybe Id -> Size
+grow sz _ Nothing = sz
+grow (w, h) incoming (Just i) =
   let n = IntMap.findWithDefault 0 i incoming
       (sw, sh) = gammaShift
    in (w + n * sw, h + n * sh)
@@ -162,13 +163,13 @@ layoutValues (x, y) incoming (v : vs) =
 layoutValue :: Origin -> IntMap.IntMap Int -> Value -> ([Positioned], Size)
 layoutValue (x, y) incoming (Action i content) =
   let sz = grow (1, 1) incoming i
-   in ([leaf (Step Leaf "Action" (Just i) content) (x, y) sz], sz)
+   in ([leaf (Step Leaf "Action" i content) (x, y) sz], sz)
 layoutValue (x, y) _ Start = ([leaf (Step Leaf "Start" Nothing "") (x, y) (1, 1)], (1, 1))
 layoutValue (x, y) _ End = ([leaf (Step Leaf "End" Nothing "") (x, y) (1, 1)], (1, 1))
 layoutValue (x, y) incoming (Question i content yes (NoChain noVals mgamma)) =
   layoutQuestion (x, y) incoming i content yes noVals mgamma
 
-layoutQuestion :: Origin -> IntMap.IntMap Int -> Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size)
+layoutQuestion :: Origin -> IntMap.IntMap Int -> Maybe Id -> String -> Chain -> NonEmpty Value -> Maybe Id -> ([Positioned], Size)
 layoutQuestion (x, y) incoming i content yes noVals mgamma =
   (openQ : openYes : yesPs ++ [closeYes, openNo] ++ noPs ++ [closeNo, closeQ] ++ gammaEndPs, qSize)
   where
@@ -176,7 +177,7 @@ layoutQuestion (x, y) incoming i content yes noVals mgamma =
     (noPs, noSize) = layoutValues (x + fst yesSize, y + 1) incoming (toList noVals)
     structural = addSize (0, 1) (beside yesSize noSize)
     qSize = grow structural incoming i
-    openQ = Positioned (Step Open "Question" (Just i) content) (Just ((x, y), qSize))
+    openQ = Positioned (Step Open "Question" i content) (Just ((x, y), qSize))
     openYes = marker (Step Open "YES" Nothing "")
     closeYes = marker (Step Close "YES" Nothing "")
     openNo = marker (Step Open "NO" Nothing "")

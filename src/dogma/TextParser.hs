@@ -11,7 +11,8 @@ import Text.Read (readMaybe)
 --
 -- Supported syntax (one value per token stream, whitespace/brace driven):
 --
--- * @1 "action 1"@                    — an 'Action' with numeric id and content
+-- * @1 "action 1"@                    — an 'Action' with a numeric id and content
+-- * @"action 1"@                      — an 'Action' with content only (no id)
 -- * @2 "question 2" { … } { … }@      — a 'Question' (YES branch, then NO branch)
 -- * a trailing bare id inside the NO branch (e.g. @… 2 }@) — a gamma back-edge
 --   to the block with that id
@@ -113,13 +114,16 @@ isSoloId :: Token -> Bool
 isSoloId (TokenSoloIdentifier _ _) = True
 isSoloId _ = False
 
-splitAction :: String -> Either String (Id, String)
+splitAction :: String -> Either String (Maybe Id, String)
 splitAction s =
   let (idPart, rest) = break (== '"') s
       content = takeWhile (/= '"') (drop 1 rest)
-   in case readMaybe (trim idPart) of
-        Just i -> Right (i, content)
-        Nothing -> Left ("expected a numeric id in action: " <> s)
+      trimmed = trim idPart
+   in if null trimmed || trimmed == "#"
+        then Right (Nothing, content)
+        else case readMaybe trimmed of
+          Just i -> Right (Just i, content)
+          Nothing -> Left ("expected a numeric id in action: " <> s)
 
 readId :: String -> Either String Id
 readId s = case readMaybe s of
